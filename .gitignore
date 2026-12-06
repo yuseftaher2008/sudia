@@ -2,6 +2,7 @@
 node_modules/
 .env
 /backend/dist
+/frontend/dist
 /.agents
 /backend/generated/prisma
 opencode.json
