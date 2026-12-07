@@ -1,12 +1,10 @@
-import { Link, useNavigate } from "react-router-dom";
-import { useState } from "react";
-import { CheckIcon, SpinnerIcon } from "../components/Icon";
+import { Link } from "react-router-dom";
+import { CheckIcon } from "../components/Icon";
+import { DeskHeader } from "../components/DeskHeader";
 import { useAuth } from "../auth/AuthContext";
 
 export function Dashboard() {
-  const { user, logout } = useAuth();
-  const navigate = useNavigate();
-  const [loggingOut, setLoggingOut] = useState(false);
+  const { user } = useAuth();
 
   if (!user) return null;
 
@@ -17,34 +15,9 @@ export function Dashboard() {
     day: "numeric",
   });
 
-  const onLogout = async () => {
-    setLoggingOut(true);
-    try {
-      await logout();
-      navigate("/login", { replace: true });
-    } finally {
-      setLoggingOut(false);
-    }
-  };
-
   return (
     <div className="desk">
-      <header className="desk-header">
-        <div className="brand-mark">
-          <span className="brand-badge brand-badge-light">S</span>
-          <span className="desk-word">Studia&nbsp;·</span>
-        </div>
-        <button type="button" className="btn btn-ghost" onClick={onLogout} disabled={loggingOut}>
-          {loggingOut ? (
-            <>
-              <SpinnerIcon className="spin" />
-              Signing out…
-            </>
-          ) : (
-            "Log out"
-          )}
-        </button>
-      </header>
+      <DeskHeader />
 
       <main className="desk-main">
         <p className="form-eyebrow">Study desk</p>

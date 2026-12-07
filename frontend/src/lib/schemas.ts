@@ -34,8 +34,29 @@ export const resetPasswordSchema = z
     path: ["confirmPassword"],
   });
 
-export type FieldErrors<T extends string = string> = Partial<Record<T, string>>;
+// Mirrors the backend Course DTOs (create + update share the same shape;
+// the form always sends all three fields).
+export const courseSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, "Enter a course name")
+    .max(200, "Keep the name under 200 characters"),
+  courseCode: z
+    .string()
+    .trim()
+    .max(50, "Keep the course code under 50 characters")
+    .optional(),
+  instructor: z
+    .string()
+    .trim()
+    .max(200, "Keep the instructor under 200 characters")
+    .optional(),
+});
 
+export type CourseFormValues = z.infer<typeof courseSchema>;
+
+export type FieldErrors<T extends string = string> = Partial<Record<T, string>>;
 export function fieldErrorsFromZod(error: z.ZodError): FieldErrors {
   const next: FieldErrors = {};
   for (const issue of error.issues) {

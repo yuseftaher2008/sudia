@@ -1,4 +1,4 @@
-// Prisma schema for Studia auth
+// Prisma schema for Studia
 // docs: https://pris.ly/d/prisma-schema
 //
 // OTP security notes:
@@ -32,8 +32,24 @@ model User {
 
   refreshTokens RefreshToken[]
   otpCodes      OtpCode[]
+  courses       Course[]
 
   @@map("users")
+}
+
+model Course {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid
+  name       String
+  courseCode String?
+  instructor String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("courses")
 }
 
 model RefreshToken {

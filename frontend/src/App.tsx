@@ -8,6 +8,7 @@ import { ForgotPassword } from "./pages/ForgotPassword";
 import { VerifyResetCode } from "./pages/VerifyResetCode";
 import { ResetPassword } from "./pages/ResetPassword";
 import { Dashboard } from "./pages/Dashboard";
+import { Courses } from "./pages/Courses";
 
 function BootScreen() {
   return (
@@ -61,6 +62,14 @@ export default function App() {
         element={
           <RequireAuth>
             <Dashboard />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/courses"
+        element={
+          <RequireAuth>
+            <Courses />
           </RequireAuth>
         }
       />

@@ -9,6 +9,16 @@ export interface User {
   updatedAt: string;
 }
 
+export interface Course {
+  id: string;
+  userId: string;
+  name: string;
+  courseCode: string | null;
+  instructor: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export class ApiError extends Error {
   status: number;
 
@@ -44,7 +54,21 @@ async function toApiError(res: Response): Promise<ApiError> {
   return new ApiError(message, res.status);
 }
 
-async function tryRefresh(): Promise<boolean> {
+// Refresh tokens are one-time-use (rotation + reuse detection on the server),
+// so concurrent refresh calls must share one request: the first call rotates
+// the token, and a second one presenting the old cookie would be treated as
+// theft and revoke every session. This happens naturally with React
+// StrictMode's double-mounted effects in dev.
+let inflightRefresh: Promise<boolean> | null = null;
+
+function tryRefresh(): Promise<boolean> {
+  inflightRefresh ??= performRefresh().finally(() => {
+    inflightRefresh = null;
+  });
+  return inflightRefresh;
+}
+
+async function performRefresh(): Promise<boolean> {
   try {
     const res = await fetch(`${API_URL}/api/auth/refresh`, {
       method: "POST",
@@ -142,4 +166,23 @@ export const authApi = {
     }),
 
   me: () => request<{ user: User }>("/api/auth/me"),
+};
+
+export interface CourseInput {
+  name: string;
+  courseCode?: string | null;
+  instructor?: string | null;
+}
+
+export const coursesApi = {
+  list: () => request<{ courses: Course[] }>("/api/courses"),
+
+  create: (input: CourseInput) =>
+    request<{ course: Course }>("/api/courses", { method: "POST", body: input }),
+
+  update: (id: string, input: CourseInput) =>
+    request<{ course: Course }>(`/api/courses/${id}`, { method: "PATCH", body: input }),
+
+  remove: (id: string) =>
+    request<{ message: string }>(`/api/courses/${id}`, { method: "DELETE" }),
 };
