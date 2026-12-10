@@ -33,11 +33,19 @@ export class CourseService {
         });
     };
 
-    async delete (userId:string, id:string){
+    async delete (userId:string, id:string, taskPolicy:"keep" | "delete" = "keep"){
 
         const existing = await this.courseRepository.findForUser(id, userId);
         if (!existing) throw NotFound("Course not found");
 
+        // FR-09: default keeps linked tasks (they become unlinked via the
+        // FK's SetNull); ?tasks=delete removes them in the same transaction.
+        if (taskPolicy === "delete"){
+            const [taskDeletions] = await this.courseRepository.deleteWithTasks(id);
+            return {deletedTasks:taskDeletions.count};
+        };
+
         await this.courseRepository.delete(id);
+        return {deletedTasks:0};
     };
 }

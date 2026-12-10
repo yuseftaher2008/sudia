@@ -23,5 +23,12 @@ export const CourseIdParam = z.object({
     id: z.uuid(),
 });
 
+// FR-09 deletion policy: tasks linked to the course are kept and become
+// unlinked by default (SRD); ?tasks=delete opts into removing them too.
+export const DeleteCourseQueryDto = z.strictObject({
+    tasks: z.enum(["keep", "delete"]).optional(),
+});
+
 export type CreateCourseInput = z.infer<typeof CreateCourseDto>;
 export type UpdateCourseInput = z.infer<typeof UpdateCourseDto>;
+export type DeleteCourseQuery = z.infer<typeof DeleteCourseQueryDto>;

@@ -7,6 +7,8 @@ export class CourseRepository {
         return prisma.course.findMany({
             where:{userId},
             orderBy:{createdAt:"desc"},
+            // Linked task count for the delete dialog (FR-09 choice).
+            include:{_count:{select:{tasks:true}}},
         });
     };
 
@@ -33,5 +35,15 @@ export class CourseRepository {
         return prisma.course.delete({
             where:{id}
         });
+    };
+
+    // FR-09 with ?tasks=delete: remove linked tasks and the course in one
+    // transaction — tasks first, so nothing survives unlinked by SET NULL
+    // after the user asked for both to go. Batch payload count = deleted tasks.
+    deleteWithTasks (id:string){
+        return prisma.$transaction([
+            prisma.task.deleteMany({where:{courseId:id}}),
+            prisma.course.delete({where:{id}}),
+        ]);
     };
 }

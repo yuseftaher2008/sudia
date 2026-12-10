@@ -48,9 +48,10 @@ export function Courses() {
     setDialog(null);
   };
 
+  // The dialog owns its own closing: after deleting linked tasks it stays
+  // open to report how many were removed, then closes via Done (FR-09).
   const onDeleted = (id: string) => {
     setCourses((prev) => prev?.filter((course) => course.id !== id) ?? prev);
-    setDialog(null);
   };
 
   const isEmpty = courses !== null && courses.length === 0;

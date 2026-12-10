@@ -21,6 +21,12 @@ enum OtpPurpose {
   PASSWORD_RESET
 }
 
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
 model User {
   id              String    @id @default(uuid()) @db.Uuid
   email           String    @unique
@@ -33,6 +39,7 @@ model User {
   refreshTokens RefreshToken[]
   otpCodes      OtpCode[]
   courses       Course[]
+  tasks         Task[]
 
   @@map("users")
 }
@@ -48,8 +55,33 @@ model Course {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  tasks Task[]
+
   @@index([userId])
   @@map("courses")
+}
+
+// Tasks (FR-10–FR-17). courseId is nullable: a task may exist without a
+// course (FR-11), and deleting a course keeps its tasks, which become
+// unlinked (FR-09 -> SetNull). dueDate is date-only (FR-12).
+model Task {
+  id          String       @id @default(uuid()) @db.Uuid
+  userId      String       @db.Uuid
+  courseId    String?      @db.Uuid
+  title       String
+  description String?
+  dueDate     DateTime?    @db.Date
+  priority    TaskPriority @default(MEDIUM)
+  completed   Boolean      @default(false)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course Course? @relation(fields: [courseId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([courseId])
+  @@map("tasks")
 }
 
 model RefreshToken {

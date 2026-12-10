@@ -1,5 +1,7 @@
 import { Request, Response } from "express";
 import { CourseService } from "../services/course.service.js";
+import { DeleteCourseQuery } from "../dto/course.dto.js";
+import { RequestWithQuery } from "../../auth/middleware/validate-query.js";
 
 export const createCourseController = (courseService:CourseService) => {
 
@@ -19,8 +21,9 @@ export const createCourseController = (courseService:CourseService) => {
     };
 
     const remove = async (req:Request, res:Response) => {
-        await courseService.delete(req.userId!, req.params.id as string);
-        res.json({message:"Course deleted"});
+        const {tasks} = (req as RequestWithQuery<DeleteCourseQuery>).validatedQuery ?? {};
+        const {deletedTasks} = await courseService.delete(req.userId!, req.params.id as string, tasks ?? "keep");
+        res.json({message:"Course deleted", deletedTasks});
     };
 
     return {

@@ -17,6 +17,8 @@ export interface Course {
   instructor: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Linked task count (FR-09 delete choice); present on list responses. */
+  _count?: { tasks: number };
 }
 
 export class ApiError extends Error {
@@ -183,6 +185,9 @@ export const coursesApi = {
   update: (id: string, input: CourseInput) =>
     request<{ course: Course }>(`/api/courses/${id}`, { method: "PATCH", body: input }),
 
-  remove: (id: string) =>
-    request<{ message: string }>(`/api/courses/${id}`, { method: "DELETE" }),
+  remove: (id: string, options?: { tasks?: "keep" | "delete" }) =>
+    request<{ message: string; deletedTasks: number }>(
+      `/api/courses/${id}${options?.tasks ? `?tasks=${options.tasks}` : ""}`,
+      { method: "DELETE" }
+    ),
 };
