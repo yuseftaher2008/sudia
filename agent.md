@@ -74,6 +74,87 @@ Entry point split: `src/app.ts` is the composition root (instantiates repositori
 - Purposes: `EMAIL_VERIFICATION`, `PASSWORD_RESET`.
 - `verifyOtp` consumes the code; `checkOtp` validates without consuming (used for final reset step).
 
+## Backend API Reference (for frontend agents)
+
+Complete contract for every endpoint. All routes are JSON under `http://localhost:3000` (`VITE_API_URL`), except the direct-to-Supabase file PUTs.
+
+### Conventions
+
+- **Auth:** send `Authorization: Bearer <accessToken>` on everything except register/login/refresh/OTP endpoints. Access token TTL is 15 min — the existing `request()` in `frontend/src/lib/api.ts` already handles 401 -> `/api/auth/refresh` -> retry (single-flight, safe under StrictMode); do not write your own fetch wrapper.
+- **Success shapes:** every response is an envelope object — `{courses}`, `{course}`, `{tasks}`, `{task}`, `{files}`, `{uploads}`, `{user}`, `{accessToken, user}`, `{message}`, `{url, expiresAt}`, `{message, deletedTasks}`. Never assume a bare array.
+- **Error shape:** `{ "message": "..." }` with a status code. There is **no field-level error object** — Zod validation failures come back as one joined 400 message: `"<path>: <message>; <path>: <message>"` (e.g. `"name: Course name is required"`), where `<path>` is the body/param/query field name. Frontend maps these to fields by splitting on `"; "` and the first `": "` (see `fieldErrorsFromZod` in `frontend/src/lib/schemas.ts`).
+- **Status codes:** `400` validation/bad input (including malformed JSON, bad UUID params, bad query enums), `401` missing/invalid/expired token, `404` resource not found **or not owned by the caller** (ownership is always 404, never 403), `409` conflict (e.g. file already attached, email already registered), `413` body > 10 KB, `429` rate limited, `500` unexpected.
+- **Strict DTOs:** unknown body fields are rejected with 400 — never send extra keys.
+- **Rate limits:** general 300/15 min per IP; `/api/auth` router 30/15 min; **login / forgot-password / verify-reset-code / reset-password are strict 5/15 min** (in-memory per process — restarting the backend resets them; E2E suites must not spam login).
+- **Nullable vs optional:** `nullish()` fields accept `null` or absent (send `null` to clear); `optional()` fields are absent-if-not-changing. PATCH bodies must contain at least one field (`400` otherwise).
+- **IDs** are UUID v4 strings; `:id` params are validated as UUIDs (`400` on garbage).
+
+### Auth — `/api/auth/*` (FR-01–FR-05)
+
+| Endpoint | Method | Request | Success |
+|---|---|---|---|
+| `/register` | POST | `{fullName, email, password}` (password: min 8, upper+lower+number+symbol) | `201 {user}` |
+| `/verify-email` | POST | `{email, code}` (6 digits) | `200 {message}` |
+| `/resend-verification` | POST | `{email}` | `200 {message}` (same message whether or not the email exists) |
+| `/login` | POST | `{email, password}` | `200 {accessToken, user}` + `refreshToken` httpOnly cookie (path `/api/auth`) |
+| `/refresh` | POST | body `{}`; needs the cookie (sent automatically with `credentials:"include"`) | `200 {accessToken}`; `401 {message:"Missing refresh token"}` if no cookie |
+| `/logout` | POST | — | `200 {message}` (revokes the refresh session, clears cookie) |
+| `/forgot-password` | POST | `{email}` | `200 {message}` (always the same wording) |
+| `/verify-reset-code` | POST | `{email, code}` | `200 {message:"Code valid"}` |
+| `/reset-password` | POST | `{email, code, newPassword}` | `200 {message}` |
+| `/me` | GET | Bearer | `200 {user}` |
+
+`user` shape: `{id, email, fullName, emailVerifiedAt: string|null, createdAt, updatedAt}` (no passwordHash ever).
+
+### Courses — `/api/courses/*` (FR-06–FR-09)
+
+| Endpoint | Method | Request | Success |
+|---|---|---|---|
+| `/` | GET | — | `200 {courses: Course[]}` — each has `_count: {tasks}` (used by the delete dialog); ordered by name |
+| `/` | POST | `{name, courseCode?, instructor?}` (`name` 1–200; code ≤50; instructor ≤200; nullish = clear) | `201 {course}` |
+| `/:id` | PATCH | any subset of the create fields; empty body → `400` | `200 {course}` |
+| `/:id` | DELETE | query `?tasks=keep\|delete` (default `keep`; strict enum) | `200 {message:"Course deleted", deletedTasks: number}` |
+
+`Course` shape: `{id, userId, name, courseCode|null, instructor|null, createdAt, updatedAt, _count?}`.
+**Delete semantics:** `keep` (default) unlinks tasks (`courseId` -> null, tasks survive — SRD FR-09); `delete` removes tasks in the same transaction. In both cases the course's own files **and** any deleted tasks' files are swept from storage.
+
+### Tasks — `/api/tasks/*` (FR-10–FR-17)
+
+| Endpoint | Method | Request | Success |
+|---|---|---|---|
+| `/` | GET | optional query `?courseId=<uuid>&status=todo\|done&priority=LOW\|MEDIUM\|HIGH` (combinable, strict) | `200 {tasks: Task[]}` |
+| `/` | POST | `{title, description?, courseId?, dueDate?, priority?}` (`title` 1–200, `description` ≤2000, `dueDate` `"YYYY-MM-DD"`, priority defaults `MEDIUM`) | `201 {task}` (starts `completed:false`) |
+| `/:id` | PATCH | any subset incl. `completed: boolean` (complete/reopen); empty body → `400` | `200 {task}` |
+| `/:id` | DELETE | — | `200 {message:"Task deleted"}` (its files are swept too) |
+
+`Task` shape: `{id, userId, courseId|null, title, description|null, dueDate: string|null, priority: "LOW"|"MEDIUM"|"HIGH", completed: boolean, createdAt, updatedAt}`.
+**Gotchas:** `dueDate` serializes as full ISO (`"2026-12-20T00:00:00.000Z"`) — slice `.slice(0,10)` for date-only display. Linking a `courseId` you don't own → `404 Course not found`. List order: due date asc (nulls last), then createdAt desc — the UI groups by priority client-side.
+
+### Files — `/api/courses/:id/files`, `/api/tasks/:id/files`, `/api/files/*` (FR-18–FR-23)
+
+Two-step **direct upload**: bytes go browser -> Supabase, never through our server.
+
+```
+1) POST /api/courses/{id}/files/urls      body: {files:[{name, size, mime}, ...]}   (1..10 files)
+   -> 201 {uploads:[{path, uploadUrl, token}]}      paths are minted server-side, ignore them for naming
+2) for each: PUT uploadUrl                      headers: {content-type: <mime>, x-upsert: "false"}
+   body: the raw bytes                          (no Authorization header — the URL is the capability)
+3) POST /api/courses/{id}/files             body: {files:[{path, name, mime}, ...]}  (echo exactly what step 1 returned)
+   -> 201 {files: File[]}
+```
+
+| Endpoint | Method | Request | Success |
+|---|---|---|---|
+| `/api/courses/:id/files/urls` · `/api/tasks/:id/files/urls` | POST | `{files:[{name, size, mime}]}` — ext **and** mime must be pdf/png/jpg/jpeg/docx/txt, `size` ≤ 10 MB claimed | `201 {uploads}` |
+| `/api/courses/:id/files` · `/api/tasks/:id/files` | POST | `{files:[{path, name, mime}]}` (echo of step 1) | `201 {files}`; `400` if the object was never uploaded / path not minted for this user; `409` if already attached |
+| same paths | GET | — | `200 {files}` (createdAt asc) |
+| `/api/files/:id/url` | GET | query `?download=1` optional | `200 {url, expiresAt}` — **10 min TTL**; without the query the URL renders inline (PDF/images), with it `Content-Disposition: attachment` + original filename |
+| `/api/files/:id` | DELETE | — | `200 {message:"File deleted"}`; `404` if unknown/foreign/already deleted |
+
+`File` shape: `{id, userId, courseId|null, taskId|null, originalName, storagePath, mimeType, sizeBytes, createdAt}`.
+
+Client rules: **fetch a fresh signed URL per view/download** (they expire; don't cache past `expiresAt`). FR-20 rejection messages name the allowed types (`"Unsupported file type ... Allowed types: PDF, PNG, JPG, DOCX, TXT"` and `"... must be 10 MB or smaller ..."`). Deleting a course or task implicitly deletes its files — the UI must not try to list them afterwards. A file belongs to exactly one parent: a course file has `taskId: null`, a task file has `courseId: null`.
+
 ## Database
 
 Prisma schema (`backend/prisma/schema.prisma`): `User`, `RefreshToken`, `OtpCode`, `Course`, `Task`, `File` (PostgreSQL). Migrations in `backend/prisma/migrations/`. RLS enabled on all three auth tables (defense in depth; app connects as `postgres` which bypasses RLS). Note: Prisma 7 config uses `DIRECT_URL` for migrate; runtime client uses `DATABASE_URL` via the pg adapter.
@@ -96,6 +177,7 @@ File model (FR-18–FR-23): `id` (uuid), `userId` (FK cascade), `courseId?` (FK 
 
 ## Conventions
 
+- **Never `git push` without explicit permission first** — commit locally, then ask the product owner whether to push (rule from Youssef, 2026-12-13).
 - Backend errors use `AppError` subclasses; never throw raw errors across route handlers without mapping.
 - Services return safe user objects (strip `passwordHash`).
 - Frontend validation source of truth is the Zod schema; keep backend DTO password policy in sync with frontend `passwordSchema`.
