@@ -13,6 +13,17 @@ const requireSecret = (name:string):string => {
 export const JWT_SECRET = requireSecret("JWT_SECRET");
 export const OTP_SECRET = requireSecret("OTP_SECRET");
 
+// Supabase Storage (file attachments): the service role key is server-only
+// and must never reach the browser — all signed upload/download URLs are
+// minted by the backend with it.
+export const SUPABASE_URL = (() => {
+    const url = process.env.SUPABASE_URL;
+    if (!url || !url.startsWith("https://"))
+        throw new Error("SUPABASE_URL must be set to the project's https:// URL");
+    return url.replace(/\/+$/, "");
+})();
+export const SUPABASE_SERVICE_ROLE_KEY = requireSecret("SUPABASE_SERVICE_ROLE_KEY");
+
 const rounds = Number(process.env.BCRYPT_SALT_ROUNDS ?? 12);
 if (!Number.isInteger(rounds) || rounds < 10 || rounds > 15)
     throw new Error("BCRYPT_SALT_ROUNDS must be an integer between 10 and 15");

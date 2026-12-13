@@ -17,6 +17,9 @@ import { createCourseRouter } from "./courses/routes/course.routes.js";
 import { TaskRepository } from "./tasks/repositorys/task.repository.js";
 import { TaskService } from "./tasks/services/task.service.js";
 import { createTaskRouter } from "./tasks/routes/task.routes.js";
+import { FileRepository } from "./files/repositorys/file.repository.js";
+import { FileService } from "./files/services/file.service.js";
+import { createCourseFileRouter, createTaskFileRouter, createFileRouter } from "./files/routes/file.routes.js";
 import { AppError } from "./lib/errors.js";
 
 const authRepository = new AuthRepository();
@@ -34,10 +37,13 @@ const authService = new AuthService(
 );
 
 const courseRepository = new CourseRepository();
-const courseService = new CourseService(courseRepository);
 
 const taskRepository = new TaskRepository();
-const taskService = new TaskService(taskRepository, courseRepository);
+const fileRepository = new FileRepository();
+
+const courseService = new CourseService(courseRepository, fileRepository);
+const taskService = new TaskService(taskRepository, courseRepository, fileRepository);
+const fileService = new FileService(fileRepository, courseRepository);
 
 export const app = express();
 
@@ -64,6 +70,9 @@ app.get("/api",(_req,res) => {
 app.use("/api/auth", createAuthRouter(authService, tokenService));
 app.use("/api/courses", createCourseRouter(courseService, tokenService));
 app.use("/api/tasks", createTaskRouter(taskService, tokenService));
+app.use("/api/courses", createCourseFileRouter(fileService, tokenService));
+app.use("/api/tasks", createTaskFileRouter(fileService, tokenService));
+app.use("/api/files", createFileRouter(fileService, tokenService));
 
 app.use((_req,res) => {
     res.status(404).json({message:"Not found"});

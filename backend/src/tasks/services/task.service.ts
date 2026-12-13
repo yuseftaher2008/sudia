@@ -1,7 +1,9 @@
 import { TaskRepository } from "../repositorys/task.repository.js";
 import { CourseRepository } from "../../courses/repositorys/course.repository.js";
+import { FileRepository } from "../../files/repositorys/file.repository.js";
 import { CreateTaskInput, UpdateTaskInput, ListTasksQuery } from "../dto/task.dto.js";
 import { NotFound } from "../../lib/errors.js";
+import { removeObjectsBestEffort } from "../../lib/storage.js";
 
 const emptyToNull = (value:string | null | undefined) => (value?.trim() ? value.trim() : null);
 
@@ -12,6 +14,7 @@ export class TaskService {
     constructor (
         private taskRepository:TaskRepository,
         private courseRepository:CourseRepository,
+        private fileRepository:FileRepository,
     ){};
 
     list (userId:string, filters:ListTasksQuery){
@@ -56,8 +59,12 @@ export class TaskService {
         const existing = await this.taskRepository.findForUser(id, userId);
         if (!existing) throw NotFound("Task not found");
 
-
+        // FR-16: the task and its attached files are removed. Collect the
+        // storage paths first, delete the row (files cascade), then sweep
+        // storage best-effort (see storage.ts for the ordering rationale).
+        const paths = (await this.fileRepository.listPathsByTask(id)).map((row) => row.storagePath);
         await this.taskRepository.delete(id);
+        await removeObjectsBestEffort(paths);
     };
 
     private async assertCourse (courseId:string, userId:string){

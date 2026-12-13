@@ -40,6 +40,7 @@ model User {
   otpCodes      OtpCode[]
   courses       Course[]
   tasks         Task[]
+  files         File[]
 
   @@map("users")
 }
@@ -56,6 +57,7 @@ model Course {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   tasks Task[]
+  files File[]
 
   @@index([userId])
   @@map("courses")
@@ -79,9 +81,38 @@ model Task {
   user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   course Course? @relation(fields: [courseId], references: [id], onDelete: SetNull)
 
+  files File[]
+
   @@index([userId])
   @@index([courseId])
   @@map("tasks")
+}
+
+// Attachments (FR-18–FR-23). Exactly one parent (courseId or taskId) is
+// enforced in the service — Prisma has no CHECK constraint support. Rows
+// cascade with their parent (FR-09/FR-16); storage objects are swept
+// explicitly by the services, DB rows first (an orphaned object is
+// harmless, a dangling row is not). storagePath is unique: one object can
+// only ever be attached once.
+model File {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @db.Uuid
+  courseId     String?  @db.Uuid
+  taskId       String?  @db.Uuid
+  originalName String
+  storagePath  String   @unique
+  mimeType     String
+  sizeBytes    Int
+  createdAt    DateTime @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course Course? @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  task   Task?   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([courseId])
+  @@index([taskId])
+  @@map("files")
 }
 
 model RefreshToken {
