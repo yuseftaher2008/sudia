@@ -15,6 +15,7 @@
  * Run a suite with:  npx tsx tests/<suite>.test.ts
  */
 
+import "./setup-env.js"; // must run first: silences pino for suite output
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";

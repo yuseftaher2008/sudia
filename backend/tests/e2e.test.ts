@@ -34,6 +34,21 @@ test("GET /api responds", async () => {
     eq(r.body, "hello world!", "body");
 });
 
+test("GET /api/health: unauthenticated liveness, DB ping with ?deep=1", async () => {
+    const r = await api("GET", "/api/health");
+    eq(r.status, 200, "status");
+    eq(r.body?.status, "ok", "liveness body");
+    ok(typeof r.body?.uptime === "number", "uptime reported");
+    ok(!!r.headers.get("x-request-id"), "x-request-id set");
+
+    const echoed = await api("GET", "/api/health", { headers: { "x-request-id": "client-provided-1" } });
+    eq(echoed.headers.get("x-request-id"), "client-provided-1", "inbound x-request-id is echoed");
+
+    const deep = await api("GET", "/api/health?deep=1");
+    eq(deep.status, 200, "deep status");
+    eq(deep.body?.db, "ok", "database ping ok");
+});
+
 test("security headers are set and x-powered-by is hidden", async () => {
     const r = await api("GET", "/api");
     ok(r.headers.get("x-content-type-options") === "nosniff", "x-content-type-options: nosniff");

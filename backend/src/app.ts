@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import express from "express";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import { CORS_ORIGINS } from "./lib/env.js";
 import { securityHeaders, apiRateLimit } from "./lib/security.js";
+import { logger } from "./lib/logger.js";
+import { prisma } from "./lib/prisma.js";
 import { AuthRepository } from "./auth/repositorys/auth.repository.js";
 import { RefreshTokenRepository } from "./auth/repositorys/refresh-token.repository.js";
 import { OtpRepository } from "./auth/repositorys/otp.repository.js";
@@ -50,8 +53,58 @@ export const app = express();
 app.disable("x-powered-by");
 if (process.env.TRUST_PROXY)
     app.set("trust proxy", Number(process.env.TRUST_PROXY) || 1);
+else if (process.env.NODE_ENV === "production")
+    logger.warn(
+        "TRUST_PROXY is not set: behind a proxy/ALB every client shares the proxy's "
+        + "IP, so rate limits apply globally (the API would 429 after 300 requests/15 min "
+        + "for ALL users) and logs show the proxy address. Set TRUST_PROXY=1."
+    );
 
 app.use(securityHeaders);
+
+// One line per request: method, path, status, duration, request id.
+// Bodies are never logged (they contain passwords); the id is echoed back
+// as x-request-id so a client report can be matched to server logs.
+app.use((req, res, next) => {
+    const incoming = req.headers["x-request-id"];
+    const reqId = typeof incoming === "string" && /^[\w.-]{1,64}$/.test(incoming)
+        ? incoming
+        : randomUUID();
+    res.setHeader("x-request-id", reqId);
+    const start = process.hrtime.bigint();
+    res.on("finish", () => {
+        const durationMs = Math.round(Number(process.hrtime.bigint() - start) / 1e4) / 100;
+        logger.info({
+            reqId,
+            method: req.method,
+            path: req.originalUrl.split("?")[0],
+            status: res.statusCode,
+            durationMs,
+            ...(req.userId ? { userId: req.userId } : {}),
+        }, "request");
+    });
+    next();
+});
+
+// Health: unauthenticated and mounted BEFORE the rate limiter, so uptime
+// monitors and orchestrators can never burn the shared request budget.
+// Liveness by default; ?deep=1 also pings the database (readiness).
+app.get("/api/health", async (req, res) => {
+    const body: Record<string, unknown> = { status: "ok", uptime: Math.round(process.uptime()) };
+    if (req.query.deep === undefined) {
+        res.json(body);
+        return;
+    };
+    try {
+        await prisma.$queryRaw`SELECT 1`;
+        body.db = "ok";
+        res.json(body);
+    } catch (err) {
+        logger.error({ err }, "health check: database unreachable");
+        res.status(503).json({ status: "degraded", db: "down" });
+    };
+});
+
 app.use(apiRateLimit);
 app.use(express.json({ limit:"10kb" }));
 app.use(cookieParser());
@@ -92,6 +145,6 @@ app.use((err:unknown,_req:express.Request,res:express.Response,_next:express.Nex
         res.status(413).json({message:"Request body too large"});
         return;
     };
-    console.error(err);
+    logger.error({ err, msg: "unhandled error" }, "request failed");
     res.status(500).json({message:"Internal server error"});
 });
