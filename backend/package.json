@@ -5,7 +5,11 @@
   "main": "dist/server.js",
   "scripts": {
     "dev": "npx tsx src/server.ts",
-    "bucket:ensure": "npx tsx scripts/ensure-bucket.ts"
+    "bucket:ensure": "npx tsx scripts/ensure-bucket.ts",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "tsx tests/e2e.test.ts && tsx tests/security.test.ts",
+    "test:e2e": "tsx tests/e2e.test.ts",
+    "test:security": "tsx tests/security.test.ts"
   },
   "repository": {
     "type": "git",

@@ -3,230 +3,24 @@
  *
  * Run:  npx tsx tests/e2e.test.ts
  *
- * Imports `src/app.ts` directly (composition root) and listens on an
- * ephemeral port, so no dev server / fixed port is needed. Email sending is
- * stubbed at the prototype so OTP flows can be exercised for real without a
- * mailbox; everything else (DB, Supabase Storage, JWT, rate limits) is the
- * real thing.
+ * Built on the shared harness (tests/harness.ts): it boots `src/app.ts` on
+ * an ephemeral port, stubs email sending so the OTP flows can be exercised
+ * for real without a mailbox, and always restores the database and storage
+ * afterwards. Everything else (DB, Supabase Storage, JWT, rate limits) is
+ * the real thing.
  *
- * Rate limiting is per-IP, so every case gets its own `X-Forwarded-For`
- * identity (`app.set("trust proxy", 1)`); the rate-limit cases opt into a
- * fixed IP on purpose.
+ * Security-specific cases live in tests/security.test.ts.
  */
 
-import "dotenv/config";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import type { AddressInfo } from "node:net";
 import jwt from "jsonwebtoken";
-import { StorageClient } from "@supabase/storage-js";
 
-import { app } from "../src/app.js";
-import { EmailService } from "../src/auth/services/email.service.js";
-import { prisma } from "../src/lib/prisma.js";
-
-// ————————————————————————————————————————————————————————————————
-// Email stub — capture OTP codes instead of mailing them
-// ————————————————————————————————————————————————————————————————
-
-const verifyOtps = new Map<string, string>();
-const resetOtps = new Map<string, string>();
-
-EmailService.prototype.sendVerificationEmail = async function (to, _fullName, code) {
-    verifyOtps.set(to, code);
-};
-EmailService.prototype.sendPasswordResetEmail = async function (to, _fullName, code) {
-    resetOtps.set(to, code);
-};
-
-// ————————————————————————————————————————————————————————————————
-// Tiny test framework
-// ————————————————————————————————————————————————————————————————
-
-type Case = { section: string; name: string; fn: () => Promise<void>; needsStorage: boolean };
-const cases: Case[] = [];
-let currentSection = "boot";
-
-// Cases that actually talk to Supabase Storage (sign PUT confirm stat sweep).
-const STORAGE_CASES = new Set([
-    "sign mints server-controlled paths under the caller's folder",
-    "full course upload flow: sign -> PUT -> confirm -> list -> view -> download",
-    "confirm rejects paths that were never uploaded or never minted",
-    "the same object cannot be attached twice (409)",
-    "task attachments: sign/confirm/list with taskId parent",
-    "deleting a task sweeps its files (row + storage)",
-    "deleting a course sweeps its files and, with ?tasks=delete, its tasks' files",
-    "deleting a course with the default policy keeps tasks and their files",
-]);
-
-const section = (name: string) => { currentSection = name; };
-const test = (name: string, fn: () => Promise<void>) =>
-    cases.push({ section: currentSection, name, fn, needsStorage: STORAGE_CASES.has(name) });
-
-/** True when Supabase Storage answers — otherwise storage cases are blocked, not failed. */
-let storageReachable = false;
-async function probeStorage(): Promise<boolean> {
-    try {
-        const res = await fetch(`${process.env.SUPABASE_URL}/storage/v1/bucket`, {
-            headers: {
-                apikey: process.env.SUPABASE_SERVICE_ROLE_KEY!,
-                Authorization: `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY!}`,
-            },
-            signal: AbortSignal.timeout(6000),
-        });
-        return res.ok;
-    } catch {
-        return false;
-    }
-}
-
-const eq = (actual: unknown, expected: unknown, label: string) => {
-    if (actual !== expected)
-        throw new Error(`${label}\n        expected: ${JSON.stringify(expected)}\n        actual:   ${JSON.stringify(actual)}`);
-};
-const ok = (cond: unknown, label: string) => { if (!cond) throw new Error(label); };
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-// ————————————————————————————————————————————————————————————————
-// HTTP helper
-// ————————————————————————————————————————————————————————————————
-
-// Pointed at the ephemeral port once the app is listening.
-let BASE = "";
-
-interface CallOpts {
-    body?: unknown;
-    raw?: string;
-    token?: string;
-    ip?: string;
-    cookie?: string;
-    headers?: Record<string, string>;
-}
-interface Result {
-    status: number;
-    body: any;
-    headers: Headers;
-    text: string;
-    setCookies: string[];
-}
-
-// One fresh identity per request so no case can trip another's bucket.
-let ipCounter = 0;
-const nextIp = () => {
-    ipCounter += 1;
-    return `10.77.${Math.floor(ipCounter / 240)}.${(ipCounter % 240) + 1}`;
-};
-
-async function api(method: string, path: string, opts: CallOpts = {}): Promise<Result> {
-    const headers: Record<string, string> = { "x-forwarded-for": opts.ip ?? nextIp() };
-    if (opts.headers) Object.assign(headers, opts.headers);
-    if (opts.token) headers["authorization"] = `Bearer ${opts.token}`;
-    if (opts.cookie) headers["cookie"] = opts.cookie;
-
-    let payload: string | undefined;
-    if (opts.raw !== undefined) {
-        payload = opts.raw;
-        headers["content-type"] = "application/json";
-    } else if (opts.body !== undefined) {
-        payload = JSON.stringify(opts.body);
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${BASE}${path}`, { method, headers, body: payload, redirect: "manual" });
-    const text = await res.text();
-    let body: any = null;
-    try { body = text ? JSON.parse(text) : null; } catch { body = text; }
-    return { status: res.status, body, headers: res.headers, text, setCookies: res.headers.getSetCookie() };
-}
-
-const cookieOf = (r: Result) => r.setCookies.map((c) => c.split(";")[0]).join("; ");
-const cookieAttr = (r: Result, name: string) => r.setCookies.join(" ").toLowerCase().includes(name.toLowerCase());
-
-// ————————————————————————————————————————————————————————————————
-// Fixtures
-// ————————————————————————————————————————————————————————————————
-
-const PASSWORD = "Str0ng!Passw0rd";
-const NEW_PASSWORD = "N3w!Password9";
-
-type TestUser = { id: string; email: string; password: string };
-const createdUsers: TestUser[] = [];
-const registeredIds: string[] = [];
-
-/** register -> verify (captured OTP) -> login. One IP for the whole flow. */
-async function makeUser(label: string) {
-    const ip = nextIp();
-    const email = `${label}-${++ipCounter}-${randomUUID().slice(0, 8)}@studia-e2e.test`;
-
-    const reg = await api("POST", "/api/auth/register", { ip, body: { fullName: `E2E ${label}`, email, password: PASSWORD } });
-    eq(reg.status, 201, `${label}: register status`);
-    ok(reg.body?.user?.id, `${label}: register returns user.id`);
-    createdUsers.push({ id: reg.body.user.id, email, password: PASSWORD });
-    registeredIds.push(reg.body.user.id);
-
-    const code = verifyOtps.get(email);
-    ok(code, `${label}: verification OTP captured by the email stub`);
-    const ver = await api("POST", "/api/auth/verify-email", { ip, body: { email, code } });
-    eq(ver.status, 200, `${label}: verify-email status`);
-
-    const login = await api("POST", "/api/auth/login", { ip, body: { email, password: PASSWORD } });
-    eq(login.status, 200, `${label}: login status`);
-    ok(login.body?.accessToken, `${label}: login returns accessToken`);
-
-    return { id: reg.body.user.id, email, password: PASSWORD, token: login.body.accessToken as string, ip };
-}
-
-const storage = new StorageClient(`${process.env.SUPABASE_URL}/storage/v1`, {
-    apikey: process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    Authorization: `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY!}`,
-});
-
-async function sweepUserFolder(userId: string) {
-    const { data } = await storage.from("attachments").list(userId, { limit: 1000 });
-    if (data?.length) await storage.from("attachments").remove(data.map((f) => `${userId}/${f.name}`));
-}
-
-const objectExists = async (path: string) => {
-    const slash = path.lastIndexOf("/");
-    const { data } = await storage.from("attachments").list(path.slice(0, slash), { search: path.slice(slash + 1), limit: 100 });
-    return !!data?.find((f) => f.name === path.slice(slash + 1));
-};
-
-/** sign -> PUT bytes -> confirm; returns the created File row. */
-async function uploadFile(opts: {
-    parent: "courses" | "tasks";
-    parentId: string;
-    token: string;
-    ip?: string;
-    name?: string;
-    mime?: string;
-    bytes?: Uint8Array;
-    claimSize?: number;
-}) {
-    const name = opts.name ?? "notes.txt";
-    const mime = opts.mime ?? "text/plain";
-    const bytes = opts.bytes ?? new TextEncoder().encode("hello studia\n");
-    const sign = await api("POST", `/api/${opts.parent}/${opts.parentId}/files/urls`, {
-        ip: opts.ip, token: opts.token,
-        body: { files: [{ name, size: opts.claimSize ?? bytes.byteLength, mime }] },
-    });
-    eq(sign.status, 201, `sign ${name}`);
-    const { path, uploadUrl } = sign.body.uploads[0];
-
-    const put = await fetch(uploadUrl, {
-        method: "PUT",
-        headers: { "content-type": mime, "x-upsert": "false" },
-        body: bytes,
-    });
-    ok(put.status >= 200 && put.status < 300, `PUT bytes to Supabase for ${name} (got ${put.status})`);
-
-    const confirm = await api("POST", `/api/${opts.parent}/${opts.parentId}/files`, {
-        ip: opts.ip, token: opts.token,
-        body: { files: [{ path, name, mime }] },
-    });
-    eq(confirm.status, 201, `confirm ${name}`);
-    return { file: confirm.body.files[0], path, uploadUrl };
-}
+import {
+    section, test, storageTest, eq, ok, sleep,
+    api, nextIp, cookieOf, makeUser, uploadFile, objectExists,
+    verifyOtps, resetOtps, createdUsers, registeredIds,
+    PASSWORD, NEW_PASSWORD, runSuite,
+} from "./harness.js";
 
 // ————————————————————————————————————————————————————————————————
 // 1. Platform: middleware, errors, headers, CORS
@@ -447,7 +241,7 @@ test("login returns a scoped, signed 15-minute access token", async () => {
 
     const payload = jwt.verify(r.body.accessToken, process.env.JWT_SECRET!) as jwt.JwtPayload;
     eq(payload.sub, user.id, "sub = user id");
-    ok((payload.exp! - payload.iat) === 900, `token TTL is 15 min (got ${payload.exp! - payload.iat}s)`);
+    ok((payload.exp! - payload.iat!) === 900, `token TTL is 15 min (got ${payload.exp! - payload.iat!}s)`);
 });
 
 test("GET /me requires a valid bearer token", async () => {
@@ -998,7 +792,7 @@ test("task delete", async () => {
 
 section("files");
 
-test("sign mints server-controlled paths under the caller's folder", async () => {
+storageTest("sign mints server-controlled paths under the caller's folder", async () => {
     const user = await makeUser("filesSign");
     const course = (await api("POST", "/api/courses", { token: user.token, body: { name: "Sign course" } })).body.course;
 
@@ -1059,7 +853,7 @@ test("file metadata validation (FR-20)", async () => {
     eq(noAuth.status, 401, "unauthenticated sign");
 });
 
-test("full course upload flow: sign -> PUT -> confirm -> list -> view -> download", async () => {
+storageTest("full course upload flow: sign -> PUT -> confirm -> list -> view -> download", async () => {
     const user = await makeUser("filesFlow");
     const course = (await api("POST", "/api/courses", { token: user.token, body: { name: "Flow course" } })).body.course;
     const bytes = new TextEncoder().encode("hello from studia\n");
@@ -1133,7 +927,7 @@ test("full course upload flow: sign -> PUT -> confirm -> list -> view -> downloa
     ok(!(await objectExists(path)), "storage object swept");
 });
 
-test("confirm rejects paths that were never uploaded or never minted", async () => {
+storageTest("confirm rejects paths that were never uploaded or never minted", async () => {
     const user = await makeUser("filesConfirm");
     const course = (await api("POST", "/api/courses", { token: user.token, body: { name: "Confirm course" } })).body.course;
     const base = `/api/courses/${course.id}/files`;
@@ -1170,7 +964,7 @@ test("confirm rejects paths that were never uploaded or never minted", async () 
     eq(list.body.files.length, 0, "nothing attached");
 });
 
-test("the same object cannot be attached twice (409)", async () => {
+storageTest("the same object cannot be attached twice (409)", async () => {
     const user = await makeUser("filesDupe");
     const course = (await api("POST", "/api/courses", { token: user.token, body: { name: "Dupe course" } })).body.course;
     const { path } = await uploadFile({ parent: "courses", parentId: course.id, token: user.token, name: "shared.txt" });
@@ -1185,7 +979,7 @@ test("the same object cannot be attached twice (409)", async () => {
     eq(list.body.files.length, 1, "still only one row");
 });
 
-test("task attachments: sign/confirm/list with taskId parent", async () => {
+storageTest("task attachments: sign/confirm/list with taskId parent", async () => {
     const user = await makeUser("filesTask");
     const task = (await api("POST", "/api/tasks", { token: user.token, body: { title: "Attach to me" } })).body.task;
 
@@ -1213,7 +1007,7 @@ test("task attachments: sign/confirm/list with taskId parent", async () => {
     ok(await objectExists(path), "object still there after failed foreign ops");
 });
 
-test("deleting a task sweeps its files (row + storage)", async () => {
+storageTest("deleting a task sweeps its files (row + storage)", async () => {
     const user = await makeUser("filesTaskDelete");
     const task = (await api("POST", "/api/tasks", { token: user.token, body: { title: "With attachment" } })).body.task;
     const { file, path } = await uploadFile({ parent: "tasks", parentId: task.id, token: user.token, name: "doomed.txt" });
@@ -1226,7 +1020,7 @@ test("deleting a task sweeps its files (row + storage)", async () => {
     ok(!(await objectExists(path)), "storage object swept");
 });
 
-test("deleting a course sweeps its files and, with ?tasks=delete, its tasks' files", async () => {
+storageTest("deleting a course sweeps its files and, with ?tasks=delete, its tasks' files", async () => {
     const user = await makeUser("filesCourseDelete");
     const course = (await api("POST", "/api/courses", { token: user.token, body: { name: "Sweep course" } })).body.course;
     const task = (await api("POST", "/api/tasks", { token: user.token, body: { title: "Child task", courseId: course.id } })).body.task;
@@ -1244,7 +1038,7 @@ test("deleting a course sweeps its files and, with ?tasks=delete, its tasks' fil
     ok(!(await objectExists(taskFile.path)), "task object swept");
 });
 
-test("deleting a course with the default policy keeps tasks and their files", async () => {
+storageTest("deleting a course with the default policy keeps tasks and their files", async () => {
     const user = await makeUser("filesCourseKeep");
     const course = (await api("POST", "/api/courses", { token: user.token, body: { name: "Keep sweep" } })).body.course;
     const task = (await api("POST", "/api/tasks", { token: user.token, body: { title: "Survivor", courseId: course.id } })).body.task;
@@ -1260,75 +1054,7 @@ test("deleting a course with the default policy keeps tasks and their files", as
 });
 
 // ————————————————————————————————————————————————————————————————
-// Runner
+// Runner (shared harness: boots the app, reports, cleans up, exits)
 // ————————————————————————————————————————————————————————————————
 
-async function main() {
-    app.set("trust proxy", 1);
-    const server = app.listen(0);
-    await once(server, "listening");
-    const port = (server.address() as AddressInfo).port;
-    BASE = `http://127.0.0.1:${port}`;
-
-    storageReachable = await probeStorage();
-    console.log(`\nStudia backend E2E — ${BASE}`);
-    console.log(`database: ${new URL(process.env.DATABASE_URL!).hostname}:${new URL(process.env.DATABASE_URL!).port}`);
-    console.log(`storage:  ${storageReachable ? "reachable" : `UNREACHABLE (${process.env.SUPABASE_URL}) — storage cases will be reported as blocked`}\n`);
-
-    let passed = 0;
-    let blocked = 0;
-    const failures: { section: string; name: string; error: any }[] = [];
-    let lastSection = "";
-
-    for (const c of cases) {
-        if (c.section !== lastSection) {
-            console.log(`\n── ${c.section.toUpperCase()} ${"─".repeat(Math.max(0, 60 - c.section.length))}`);
-            lastSection = c.section;
-        }
-        if (c.needsStorage && !storageReachable) {
-            blocked += 1;
-            console.log(`SKIP ${c.name}  (blocked: Supabase Storage unreachable)`);
-            continue;
-        }
-        try {
-            await c.fn();
-            passed += 1;
-            console.log(`   ok  ${c.name}`);
-        } catch (error: any) {
-            failures.push({ section: c.section, name: c.name, error });
-            console.log(`  FAIL ${c.name}`);
-            console.log(`       ${(error?.message ?? String(error)).split("\n").join("\n       ")}`);
-        }
-    }
-
-    console.log(`\n${"=".repeat(64)}`);
-    console.log(`${passed} passed, ${failures.length} failed, ${blocked} blocked (storage), ${cases.length} total`);
-    if (failures.length) {
-        console.log("\nFailures:");
-        for (const f of failures) console.log(`  [${f.section}] ${f.name}`);
-    }
-    console.log("=".repeat(64));
-
-    return failures.length === 0;
-}
-
-let okRun = false;
-try {
-    okRun = await main();
-} finally {
-    // Always leave the database and storage as we found them.
-    try {
-        if (storageReachable)
-            for (const user of createdUsers) await sweepUserFolder(user.id).catch(() => {});
-        const ids = [...new Set(createdUsers.map((u) => u.id))];
-        if (ids.length) await prisma.user.deleteMany({ where: { id: { in: ids } } });
-        const strays = registeredIds.filter((id) => !ids.includes(id));
-        if (strays.length) await prisma.user.deleteMany({ where: { id: { in: strays } } });
-        console.log(`cleaned up ${new Set([...ids, ...strays]).size} test user(s) and their storage objects`);
-    } catch (err) {
-        console.error("cleanup failed:", err);
-    } finally {
-        await prisma.$disconnect().catch(() => {});
-        process.exit(okRun ? 0 : 1);
-    }
-}
+await runSuite("Studia backend E2E");
