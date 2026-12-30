@@ -7,6 +7,10 @@ services:
       - ./backend/.env
     environment:
       NODE_ENV: production
+    # Release step: apply pending migrations, then start. Fails fast (and
+    # keeps restarting) if the database is unreachable — never serve an
+    # schema that doesn't match the code.
+    command: sh -c "npx prisma migrate deploy && node dist/src/server.js"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]

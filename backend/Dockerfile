@@ -14,6 +14,10 @@ COPY src ./src
 
 # prisma generate emits to ./generated/prisma (gitignored locally, so the
 # image must build it); tsc emits to ./dist.
+# prisma7.config.ts resolves DIRECT_URL when it loads, even though generate
+# never connects to the database — .env is dockerignored, so give it a
+# placeholder. Real values arrive at runtime via compose/env_file.
+ENV DIRECT_URL="postgresql://placeholder@localhost:5432/studia"
 RUN npm run build
 
 # Keep the full node_modules: the image also runs `prisma migrate deploy`
