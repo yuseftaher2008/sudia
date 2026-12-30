@@ -78,7 +78,8 @@ export class AuthService {
     async resendVerification (data:{email:string}){
 
         const user = await this.authRepository.findUserByEmail(data.email);
-        if (!user) throw BadRequest("Invalid verification request");
+        // Unknown email: answer exactly like a known one — never enumerate accounts.
+        if (!user) return;
         if (user.emailVerifiedAt) throw Forbidden("Email already verified");
 
         const code = await this.otpService.createOtp(user.id,OtpPurpose.EMAIL_VERIFICATION);

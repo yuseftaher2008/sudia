@@ -21,6 +21,8 @@ export class CourseRepository {
     create (userId:string, data:Omit<CourseUncheckedCreateInput, "userId">){
         return prisma.course.create({
             data:{...data, userId},
+            // Same shape as listByUser so create responses round-trip cleanly.
+            include:{_count:{select:{tasks:true}}},
         });
     };
 
